@@ -36,6 +36,9 @@ class ModelConfig:
 class TrainConfig:
     batch_size: int = 32
     learning_rate: float = 3e-4
+    # Cosine floor. Keeping it a factor of 10 below the peak means the
+    # tail of training still makes progress instead of grinding to a halt.
+    min_learning_rate: float = 3e-5
     max_iters: int = 3000
     eval_interval: int = 250
     eval_iters: int = 50       # batches used to estimate loss

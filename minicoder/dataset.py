@@ -18,7 +18,7 @@ from typing import Tuple
 
 import torch
 
-from .tokenizer import CharTokenizer
+from .tokenizer import Tokenizer
 
 
 def load_corpus(path: Path) -> str:
@@ -29,7 +29,7 @@ def load_corpus(path: Path) -> str:
 
 
 def encode_split(
-    text: str, tokenizer: CharTokenizer, train_frac: float = 0.9
+    text: str, tokenizer: Tokenizer, train_frac: float = 0.9
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     ids = torch.tensor(tokenizer.encode(text), dtype=torch.long)
     split = int(train_frac * len(ids))

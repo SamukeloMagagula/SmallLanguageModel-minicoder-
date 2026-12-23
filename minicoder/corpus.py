@@ -1,17 +1,18 @@
-"""Assemble a training corpus from the local Python standard library.
+"""Corpus assembly.
 
-Walks the Python stdlib on this machine, concatenates every `.py`
-file up to a size cap, separates files with a sentinel comment so
-the model can learn where one file ends and the next begins.
+Two entry points:
 
-Why the stdlib: it's on the machine already, it's uniformly good
-style, it covers a broad slice of real-world Python patterns
-(classes, generators, context managers, type hints), and it's
-public domain — no licensing worry when checking the corpus into a
-repo for others to reproduce.
+  - `build_corpus_from_dir(src, out)` — walk any directory, concat
+    matching files with a sentinel between them. Use this to train
+    on your own code, a specific library, or anything else on disk.
+  - `build_corpus_from_python_stdlib(out)` — a thin wrapper over the
+    directory walker pointed at this machine's Python stdlib. Kept
+    for convenience because it was the original demo corpus.
 
-If you want a different corpus (your own code, a library you like),
-just produce a text file and skip this script.
+Files are separated with `# ===== file: <path> =====` so the model
+can (in principle) learn where one file ends and the next begins.
+That marker is also what the generate step's "stop at file boundary"
+criterion keys on.
 """
 
 from __future__ import annotations
@@ -19,41 +20,74 @@ from __future__ import annotations
 import sys
 import sysconfig
 from pathlib import Path
+from typing import Iterable, Sequence
 
 
 _FILE_MARKER = "\n\n# ===== file: {name} =====\n\n"
+# Directory names skipped by default — bulky and noisier than
+# the core material for most purposes.
+_DEFAULT_EXCLUDES = {
+    "test", "tests", "idle_test", "site-packages",
+    "__pycache__", ".git", ".venv", "venv",
+    "node_modules", "dist", "build", "target",
+}
 
 
-def build_corpus_from_python_stdlib(out: Path, max_bytes: int = 5_000_000) -> int:
-    """Write a concatenated corpus to `out`. Returns total chars written."""
-    stdlib = Path(sysconfig.get_paths()["stdlib"])
-    if not stdlib.is_dir():
-        raise RuntimeError(f"could not locate Python stdlib at {stdlib}")
+def _iter_files(
+    root: Path,
+    extensions: Sequence[str],
+    excludes: Iterable[str],
+) -> Iterable[Path]:
+    exclude_set = {e.lower() for e in excludes}
+    exts = {("." + e.lstrip(".")).lower() for e in extensions}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in exts:
+            continue
+        parts = {p.lower() for p in path.parts}
+        if parts & exclude_set:
+            continue
+        yield path
 
+
+def build_corpus_from_dir(
+    src: Path,
+    out: Path,
+    extensions: Sequence[str] = (".py",),
+    max_bytes: int = 5_000_000,
+    excludes: Iterable[str] = _DEFAULT_EXCLUDES,
+) -> int:
+    """Concatenate matching files under `src` into `out`. Returns chars written."""
+    if not src.is_dir():
+        raise RuntimeError(f"{src} is not a directory")
     out.parent.mkdir(parents=True, exist_ok=True)
     total = 0
     with out.open("w", encoding="utf-8") as fh:
-        for py in sorted(stdlib.rglob("*.py")):
-            # Skip test suites and site-packages — they're bulky and
-            # noisier than the core stdlib for stylistic learning.
-            parts = {p.lower() for p in py.parts}
-            if any(skip in parts for skip in ("test", "tests", "idle_test", "site-packages")):
-                continue
+        for path in _iter_files(src, extensions, excludes):
             try:
-                text = py.read_text(encoding="utf-8", errors="replace")
+                text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            chunk = _FILE_MARKER.format(name=py.relative_to(stdlib).as_posix()) + text
+            chunk = _FILE_MARKER.format(name=path.relative_to(src).as_posix()) + text
             if total + len(chunk) > max_bytes:
                 break
             fh.write(chunk)
             total += len(chunk)
     if total == 0:
         raise RuntimeError(
-            f"produced an empty corpus from {stdlib}. "
-            "Point --max-bytes higher or build a corpus from a different source."
+            f"produced an empty corpus from {src}. Check --ext matches real files "
+            "and that the dir isn't entirely in the exclude list."
         )
     return total
+
+
+def build_corpus_from_python_stdlib(out: Path, max_bytes: int = 5_000_000) -> int:
+    """Convenience wrapper: build from this interpreter's stdlib."""
+    stdlib = Path(sysconfig.get_paths()["stdlib"])
+    if not stdlib.is_dir():
+        raise RuntimeError(f"could not locate Python stdlib at {stdlib}")
+    return build_corpus_from_dir(stdlib, out, extensions=(".py",), max_bytes=max_bytes)
 
 
 if __name__ == "__main__":

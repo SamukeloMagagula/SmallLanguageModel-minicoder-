@@ -47,7 +47,7 @@ class CausalSelfAttention(nn.Module):
         mask = torch.tril(torch.ones(cfg.block_size, cfg.block_size))
         self.register_buffer("causal_mask", mask.view(1, 1, cfg.block_size, cfg.block_size))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, return_attn: bool = False) -> torch.Tensor:
         B, T, C = x.shape
         qkv = self.qkv(x)  # (B, T, 3*C)
         q, k, v = qkv.split(self.n_embed, dim=2)
@@ -61,11 +61,18 @@ class CausalSelfAttention(nn.Module):
         att = (q @ k.transpose(-2, -1)) / math.sqrt(self.head_dim)
         att = att.masked_fill(self.causal_mask[:, :, :T, :T] == 0, float("-inf"))
         att = F.softmax(att, dim=-1)
+        # Stash a copy of the attention weights before dropout for
+        # inspection — the dropout step mutates them, so take the
+        # snapshot of the "clean" weights.
+        weights = att.detach() if return_attn else None
         att = self.attn_drop(att)
 
         y = att @ v                                          # (B, n_head, T, head_dim)
         y = y.transpose(1, 2).contiguous().view(B, T, C)     # merge heads back
-        return self.resid_drop(self.proj(y))
+        out = self.resid_drop(self.proj(y))
+        if return_attn:
+            return out, weights  # type: ignore[return-value]
+        return out
 
 
 class MLP(nn.Module):
@@ -92,7 +99,12 @@ class Block(nn.Module):
         self.ln2 = nn.LayerNorm(cfg.n_embed)
         self.mlp = MLP(cfg)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, return_attn: bool = False):
+        if return_attn:
+            delta, weights = self.attn(self.ln1(x), return_attn=True)
+            x = x + delta
+            x = x + self.mlp(self.ln2(x))
+            return x, weights
         x = x + self.attn(self.ln1(x))
         x = x + self.mlp(self.ln2(x))
         return x
@@ -127,6 +139,25 @@ class MiniCoder(nn.Module):
         # Count once so the CLI can print it without a second traversal.
         return sum(p.numel() for p in self.parameters())
 
+    def parameter_breakdown(self) -> "list[tuple[str, int]]":
+        """Per-component parameter counts for `info`.
+
+        Groups token+pos embeddings together (they're tied in weight
+        but counted once), each transformer block together, and the
+        final layer norm + head together. Lets you see where the
+        model's capacity actually lives — usually the attention
+        blocks, which is the whole point of this architecture.
+        """
+        groups = [
+            ("embeddings (token + pos)", self.tok_emb.weight.numel() + self.pos_emb.weight.numel()),
+        ]
+        for i, block in enumerate(self.blocks):
+            groups.append((f"block {i}", sum(p.numel() for p in block.parameters())))
+        # ln_f + head (head.weight is tied to tok_emb; count only the
+        # unique parameters of ln_f here so the total adds up right).
+        groups.append(("final ln", sum(p.numel() for p in self.ln_f.parameters())))
+        return groups
+
     def forward(
         self,
         idx: torch.Tensor,
@@ -152,18 +183,44 @@ class MiniCoder(nn.Module):
         return logits, loss
 
     @torch.no_grad()
+    def attention_maps(self, idx: torch.Tensor) -> "list[torch.Tensor]":
+        """Run a forward pass and return one attention tensor per block.
+
+        Shape per tensor: (B, n_head, T, T). The user picks a layer /
+        head / position to visualise in the CLI.
+        """
+        self.eval()
+        B, T = idx.shape
+        if T > self.cfg.block_size:
+            raise ValueError(f"sequence length {T} exceeds block_size {self.cfg.block_size}")
+        pos = torch.arange(T, device=idx.device)
+        x = self.tok_emb(idx) + self.pos_emb(pos)
+        maps: list[torch.Tensor] = []
+        for block in self.blocks:
+            x, w = block(x, return_attn=True)
+            maps.append(w)
+        return maps
+
+    @torch.no_grad()
     def generate(
         self,
         idx: torch.Tensor,
         max_new_tokens: int,
         temperature: float = 1.0,
         top_k: Optional[int] = None,
+        stop_check=None,
     ) -> torch.Tensor:
         """Sample tokens autoregressively from a seed sequence.
 
         The seed can be shorter than block_size; the generation loop
         crops the context to the trailing block_size tokens at each
         step so the model always sees a legal input length.
+
+        `stop_check` is an optional callable taking the current batch
+        of token ids (shape (B, T)) and returning True when sampling
+        should stop. The caller wires this to look for a stop string
+        decoded from the tail; the model itself stays tokenizer-
+        agnostic.
         """
         self.eval()
         for _ in range(max_new_tokens):
@@ -177,4 +234,6 @@ class MiniCoder(nn.Module):
             probs = F.softmax(logits, dim=-1)
             nxt = torch.multinomial(probs, num_samples=1)
             idx = torch.cat((idx, nxt), dim=1)
+            if stop_check is not None and stop_check(idx):
+                break
         return idx
