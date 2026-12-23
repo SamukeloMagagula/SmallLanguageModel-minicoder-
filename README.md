@@ -1,143 +1,90 @@
-# ANN MNIST Neural Network Studio
+# minicoder
 
-A full desktop GUI application for building, training, and testing an Artificial Neural Network on the MNIST handwritten digit dataset. Built with Python, TensorFlow/Keras, and CustomTkinter.
+A tiny character-level transformer that generates Python-shaped code.
+No OpenAI, no Hugging Face hub, no network. Everything trains and
+runs on your own machine.
 
----
+Honest about what it is: a ~1–3M-parameter model learns Python's
+syntax (keywords, indentation, bracket matching, variable naming)
+from a corpus you assemble. It produces continuations that read like
+Python and sometimes do something sensible. It does **not** solve
+problems — no model this small can. Think "autocomplete that
+hallucinates in-style" rather than Copilot.
 
-## What It Does
+Useful as: a hands-on way to understand transformers end to end —
+tokenizer, embedding, attention, training loop, sampling.
 
-This app lets you load the MNIST dataset, configure a neural network architecture, train it with live feedback, evaluate its performance, and test it by drawing digits with your mouse or uploading your own images — all from a single dark-themed desktop interface.
-
----
-
-## Requirements
-
-- Python 3.8 or higher
-- pip
-
-Install all dependencies with:
-
-```bash
-pip install tensorflow customtkinter pillow scikit-learn seaborn matplotlib numpy
-```
-
----
-
-## Running the App
+## Install
 
 ```bash
-python ann_mnist_gui.py
+python -m venv .venv
+. .venv/bin/activate              # .\.venv\Scripts\Activate.ps1 on Windows
+pip install -e .
 ```
 
-If you also want to use the plain code version (no GUI):
+PyTorch is the only dependency.
+
+## Use it
 
 ```bash
-python ann_mnist.py
+# 1. Build a training corpus from your local Python standard library.
+#    No internet required; walks the stdlib on this machine.
+minicoder build-corpus --out data/corpus.txt
+
+# 2. Train a small model. Default config: ~1M parameters, 3000 steps.
+#    On a modern CPU this takes 30–60 minutes; on a GPU, a few minutes.
+minicoder train --corpus data/corpus.txt --out runs/stdlib
+
+# 3. Generate code continuing from a prompt.
+minicoder generate --model runs/stdlib --prompt "def fibonacci("
+minicoder generate --model runs/stdlib --prompt "class Stack:\n" --tokens 300
 ```
 
----
+The model saves two checkpoints: `model.pt` (best validation loss)
+and `model_final.pt` (end of training).
 
-## App Tabs
+## What you can tune
 
-### Dataset
-Loads the MNIST dataset directly from Keras (downloads automatically on first run). Displays a grid of 20 sample images with their labels and shows dataset statistics — 60,000 training images, 10,000 test images, all 28×28 pixels across 10 digit classes.
-
-### Architecture
-Configure your network before training:
-- Number of hidden layers (1, 2, or 3)
-- Neurons per layer
-- Activation function (relu, sigmoid, tanh)
-- Dropout rate (set to 0 to disable)
-
-A network diagram updates live as you change the settings.
-
-### Train
-Set your hyperparameters and start training:
-- **Epochs** — how many full passes over the training data (default: 10)
-- **Learning rate** — step size for the Adam optimizer (default: 0.001)
-- **Batch size** — samples per weight update (default: 32)
-- **Validation split** — percentage of training data held out for validation (default: 20%)
-
-A scrolling log shows live epoch-by-epoch output. Accuracy and loss curves update in real time as each epoch completes. You can stop training early at any point. Enable **Experiment Mode** to automatically run three training runs at 5, 10, and 20 epochs and compare results.
-
-### Evaluate
-Runs a full evaluation on the 10,000 test images. Shows:
-- Test accuracy and loss
-- Whether the >90% target was met
-- A colour-coded confusion matrix heatmap
-- A per-class classification report (precision, recall, F1-score)
-
-### Predict
-Two ways to test the model on real input:
-
-**Draw mode** — draw a digit on the black canvas using your mouse, then click Predict. The app preprocesses your drawing to match MNIST format and displays the predicted digit with a confidence score and probability bars for all 10 classes.
-
-**File mode** — browse and load any JPG or PNG image of a handwritten digit. The app converts it to grayscale, resizes it to 28×28, and runs a prediction.
-
----
-
-## File Structure
-
-```
-ann_mnist_gui.py    ← Full GUI application (run this)
-ann_mnist.py        ← Plain script version (no GUI, good for reference)
-README.md           ← This file
+```bash
+minicoder train --corpus data/corpus.txt --out runs/bigger \
+  --n-layer 6 --n-head 6 --n-embed 192 --block-size 256 \
+  --max-iters 6000 --batch-size 64
 ```
 
-Generated output files (created when you run `ann_mnist.py`):
+Doubling `n-embed` / `n-head` / `n-layer` roughly 8×'s training time.
+`block-size` is the context window — longer means the model sees
+more code at once but attention is O(n²).
+
+## Different corpus
+
+The stdlib is a decent default. Any text file works:
+
+```bash
+# Train on a single library's source
+find /path/to/repo -name "*.py" -exec cat {} + > data/my_corpus.txt
+minicoder train --corpus data/my_corpus.txt --out runs/mine
 ```
-sample_images.png       ← Grid of 20 MNIST sample images
-training_history.png    ← Accuracy and loss curves
-confusion_matrix.png    ← Confusion matrix heatmap
+
+## What it looks like after training
+
+After a few thousand steps on ~5 MB of Python, a prompt of `def ` is
+likely to produce something like:
+
+```python
+def _resolve(self, path, context=None):
+    if context is None:
+        context = self._context
+    for name in path:
+        context = context.get(name)
+        if context is None:
+            return None
+    return context
 ```
 
----
+Structurally correct, often syntactically valid, sometimes
+semantically plausible. Occasionally it emits a half-finished bracket
+or a variable it never defined. That's the honest ceiling.
 
-## Expected Results
+## License
 
-| Dataset       | Expected Accuracy |
-|---------------|-------------------|
-| MNIST test    | ~97%              |
-| Custom images | ~60–85%           |
-| Target        | > 90% ✓           |
-
-Custom image accuracy is lower because hand-drawn digits differ from the standardised MNIST format in stroke thickness, centering, background colour, and style. This is a normal and expected result.
-
----
-
-## Troubleshooting
-
-**App window doesn't open**
-Make sure `customtkinter` is installed: `pip install customtkinter`
-
-**TensorFlow errors on first run**
-TensorFlow can take a few seconds to initialise. Any warnings about CUDA or GPU drivers are normal on machines without a GPU — training will run on CPU.
-
-**Drawing prediction is wrong**
-Try drawing the digit larger, centred, and with a thick stroke. The model expects white digits on a black background, which is what the canvas uses by default.
-
-**Low accuracy on custom images**
-This is expected. See the Results Comparison section of the report for a full explanation of domain shift.
-
----
-
-## How the Neural Network Works
-
-1. Each 28×28 image is flattened into a 784-element vector
-2. Pixel values are normalised from 0–255 to 0.0–1.0
-3. Labels are one-hot encoded into 10-element vectors
-4. The network passes input through Dense layers with ReLU activations
-5. The output layer uses Softmax to produce a probability distribution over 10 classes
-6. The Adam optimizer minimises categorical crossentropy loss via backpropagation
-7. After training, the class with the highest output probability is the predicted digit
-
----
-
-## Built With
-
-- [TensorFlow / Keras](https://www.tensorflow.org/) — neural network framework
-- [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) — modern dark-themed GUI
-- [scikit-learn](https://scikit-learn.org/) — confusion matrix and classification metrics
-- [Matplotlib](https://matplotlib.org/) — training curves and sample image display
-- [Seaborn](https://seaborn.pydata.org/) — confusion matrix heatmap
-- [Pillow](https://python-pillow.org/) — image loading and preprocessing
+MIT. See [`LICENSE`](LICENSE).
