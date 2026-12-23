@@ -29,6 +29,11 @@ _MAX_LAYER = 64
 _MAX_HEAD = 64
 _MAX_EMBED = 4096
 _MAX_VOCAB = 200_000
+# Aggregate cap: per-axis limits above can still multiply out to an
+# absurd model (e.g. vocab=200k × embed=4k alone is 3.2 GiB of
+# embedding weights at fp32). Reject any config whose crude byte
+# estimate exceeds this before the allocator touches it.
+_MAX_MODEL_BYTES = 2 * 1024 * 1024 * 1024
 
 
 @dataclass
@@ -57,6 +62,20 @@ class ModelConfig:
             raise ValueError(f"vocab_size out of range (1, {_MAX_VOCAB}]: {self.vocab_size}")
         if not (0.0 <= self.dropout < 1.0):
             raise ValueError(f"dropout must be in [0, 1): {self.dropout}")
+        # Aggregate byte estimate. Terms, in order: token+pos
+        # embeddings, per-layer attention (qkv + proj ≈ 4 · d²) and
+        # MLP (two linears of 4d width ≈ 8 · d²), causal-mask buffers.
+        d = self.n_embed
+        est = 4 * (
+            (self.vocab_size + self.block_size) * d
+            + self.n_layer * (12 * d * d + self.block_size * self.block_size)
+        )
+        if est > _MAX_MODEL_BYTES:
+            raise ValueError(
+                f"model config would allocate ~{est:,} bytes "
+                f"(> {_MAX_MODEL_BYTES:,}); shrink block_size, n_embed, "
+                "n_layer or vocab_size"
+            )
 
 
 def model_config_from_mapping(data: dict) -> ModelConfig:

@@ -53,7 +53,19 @@ def load_tokenizer(path: Path) -> Tokenizer:
     Checkpoints carry the tokenizer file alongside; this is how
     inference reconstructs the exact same mapping without the caller
     having to know which kind was used at train time.
+
+    Enforces a file-size cap *before* parsing so a multi-GB
+    tokenizer.json cannot be json.loads'd into memory first. Any
+    legitimately trained tokenizer here fits well under the cap.
     """
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ValueError(f"cannot stat tokenizer at {path}: {e}") from None
+    if size > _MAX_TOKENIZER_FILE_BYTES:
+        raise ValueError(
+            f"tokenizer file too large ({size} > {_MAX_TOKENIZER_FILE_BYTES})"
+        )
     data = json.loads(path.read_text(encoding="utf-8"))
     kind = data.get("kind", "char")
     if kind == "char":
@@ -109,10 +121,22 @@ class CharTokenizer:
             raise ValueError("stoi must be a mapping")
         if len(raw) > _MAX_CHAR_VOCAB:
             raise ValueError(f"char vocab too large ({len(raw)} > {_MAX_CHAR_VOCAB})")
-        stoi = {}
+        stoi: Dict[str, int] = {}
+        seen_ids: set = set()
+        n = len(raw)
         for k, v in raw.items():
             if not isinstance(k, str) or not isinstance(v, int):
                 raise ValueError("stoi entries must be str → int")
+            # Every key is either the one sentinel or a single char.
+            # A multi-char key here means the file was hand-forged or
+            # corrupted — a char tokenizer never produces one.
+            if k != "<UNK>" and len(k) != 1:
+                raise ValueError(f"stoi key must be '<UNK>' or a single char, got {k!r}")
+            if not (0 <= v < n):
+                raise ValueError(f"stoi id {v} out of range [0, {n})")
+            if v in seen_ids:
+                raise ValueError(f"stoi id {v} is used twice")
+            seen_ids.add(v)
             stoi[k] = int(v)
         itos = {v: k for k, v in stoi.items()}
         return cls(stoi=stoi, itos=itos)
@@ -147,6 +171,9 @@ _MAX_TOTAL_VOCAB_BYTES = 32 * 1024 * 1024
 # A sane limit is well under a million; this blocks a crafted json
 # claiming billions of entries from pinning memory on load.
 _MAX_CHAR_VOCAB = 1_000_000
+# Cap on tokenizer.json before parsing. A real file is a few KB
+# (char) or a few MB (BPE at a 50k vocab); 64 MiB is a safe ceiling.
+_MAX_TOKENIZER_FILE_BYTES = 64 * 1024 * 1024
 
 
 @dataclass
