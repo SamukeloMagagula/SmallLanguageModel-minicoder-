@@ -85,6 +85,28 @@ Structurally correct, often syntactically valid, sometimes
 semantically plausible. Occasionally it emits a half-finished bracket
 or a variable it never defined. That's the honest ceiling.
 
+## Interactive shell
+
+A coder's REPL on top of the trained model:
+
+```bash
+pip install -e .[shell]      # optional: nicer input + syntax highlight
+minicoder shell --model runs/latest
+```
+
+Commands at the prompt:
+
+- `/file PATH` — seed the next generation from the contents of PATH
+- `/save PATH` — write the last generation to PATH
+- `/temp N`, `/tokens N`, `/topk N` — live sampling knobs
+- `/stop "STR"` — add a stop string (repeat; bare `/stop` clears)
+- `/seed [STR]` — replace the next seed
+- `/show`, `/clear`, `/help`, `/quit`
+
+The shell is a terminal interface, not an agent. The model continues
+code you give it; it does not interpret natural-language commands.
+Treat it like a code completion engine with a familiar surface.
+
 ## Safety notes
 
 minicoder trains and runs locally — no network calls, no external

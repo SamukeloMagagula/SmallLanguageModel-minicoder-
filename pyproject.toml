@@ -18,6 +18,14 @@ dependencies = [
     "torch>=2.6",
 ]
 
+[project.optional-dependencies]
+# Nicer `minicoder shell`: arrow-key history + multi-line input via
+# prompt_toolkit, and syntax-highlighted output via pygments. Both
+# optional — the shell falls back to plain input() and plain text.
+shell = ["prompt_toolkit>=3.0", "pygments>=2.0"]
+# Attention-map PNGs in `minicoder attention --plot`.
+viz = ["matplotlib>=3.6", "numpy>=1.24"]
+
 [project.scripts]
 minicoder = "minicoder.cli:main"
 

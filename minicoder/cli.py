@@ -128,6 +128,13 @@ def cmd_chat(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_shell(args: argparse.Namespace) -> int:
+    from .shell import run_shell
+
+    device = _auto_device(args.device)
+    return run_shell(Path(args.model), device=device)
+
+
 def cmd_attention(args: argparse.Namespace) -> int:
     """Dump per-layer attention weights for a prompt.
 
@@ -274,6 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("--stop", action="append", default=None, help="stop string (repeatable)")
     ch.add_argument("--device", default=None)
     ch.set_defaults(func=cmd_chat)
+
+    sh = sub.add_parser("shell", help="interactive coding REPL — slash commands, file seeding, syntax highlight")
+    sh.add_argument("--model", required=True)
+    sh.add_argument("--device", default=None)
+    sh.set_defaults(func=cmd_shell)
 
     att = sub.add_parser("attention", help="dump attention weights for a prompt")
     att.add_argument("--model", required=True)
