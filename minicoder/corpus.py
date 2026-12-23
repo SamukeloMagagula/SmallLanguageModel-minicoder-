@@ -40,12 +40,26 @@ def _iter_files(
 ) -> Iterable[Path]:
     exclude_set = {e.lower() for e in excludes}
     exts = {("." + e.lstrip(".")).lower() for e in extensions}
+    # Resolve the root once and reject anything whose real path
+    # escapes it — stops a stray symlink inside `src` from pulling
+    # files from elsewhere on disk into the corpus.
+    root_resolved = root.resolve()
     for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            continue
         if not path.is_file():
             continue
-        if path.suffix.lower() not in exts:
+        try:
+            real = path.resolve()
+        except OSError:
             continue
-        parts = {p.lower() for p in path.parts}
+        try:
+            real.relative_to(root_resolved)
+        except ValueError:
+            continue
+        if real.suffix.lower() not in exts:
+            continue
+        parts = {p.lower() for p in real.parts}
         if parts & exclude_set:
             continue
         yield path

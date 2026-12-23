@@ -126,6 +126,15 @@ class CharTokenizer:
 # learn common byte-pairs across the corpus.
 _PRETOKEN_RE = re.compile(r"\s+|\S+", re.UNICODE)
 
+# Hard caps on a loaded or trained BPE vocabulary. A hand-crafted
+# tokenizer.json could otherwise claim merges that each concatenate
+# the two previous entries, blowing token length up as 2**n — a
+# decompression-bomb pattern. These caps apply at both train and
+# load time so a legitimately trained tokenizer round-trips.
+_MAX_MERGES = 200_000
+_MAX_TOKEN_BYTES = 512
+_MAX_TOTAL_VOCAB_BYTES = 32 * 1024 * 1024
+
 
 @dataclass
 class BPETokenizer:
@@ -231,7 +240,27 @@ class BPETokenizer:
 
     @classmethod
     def _from_payload(cls, data: dict) -> "BPETokenizer":
-        merges = [tuple(m) for m in data["merges"]]
+        raw = data.get("merges", [])
+        if not isinstance(raw, list):
+            raise ValueError("merges must be a list")
+        if len(raw) > _MAX_MERGES:
+            raise ValueError(f"too many merges ({len(raw)} > {_MAX_MERGES})")
+        merges: List[Tuple[int, int]] = []
+        for idx, pair in enumerate(raw):
+            if (
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                or not all(isinstance(x, int) for x in pair)
+            ):
+                raise ValueError(f"merge #{idx} is not a pair of ints")
+            a, b = int(pair[0]), int(pair[1])
+            # Each merge must reference entries that already exist in
+            # the vocab at the point it was produced — otherwise the
+            # id graph is cyclic or dangling, and the concat below
+            # explodes or crashes.
+            if not (0 <= a < 256 + idx) or not (0 <= b < 256 + idx):
+                raise ValueError(f"merge #{idx} references out-of-range ids: ({a}, {b})")
+            merges.append((a, b))
         vocab = _build_vocab(merges)
         merge_ranks = {pair: 256 + idx for idx, pair in enumerate(merges)}
         return cls(merges=merges, vocab=vocab, merge_ranks=merge_ranks)
@@ -261,8 +290,23 @@ def _merge_word(tokens: List[int], pair: Tuple[int, int], new_id: int) -> List[i
 
 
 def _build_vocab(merges: List[Tuple[int, int]]) -> Dict[int, bytes]:
-    """Turn merges into an id → bytes table including the byte base."""
+    """Turn merges into an id → bytes table including the byte base.
+
+    Enforces per-token and cumulative byte caps so a crafted
+    tokenizer.json with pathological merges can't balloon memory.
+    """
     vocab: Dict[int, bytes] = {i: bytes([i]) for i in range(256)}
+    total = 256
     for idx, (a, b) in enumerate(merges):
-        vocab[256 + idx] = vocab[a] + vocab[b]
+        left = vocab.get(a)
+        right = vocab.get(b)
+        if left is None or right is None:
+            raise ValueError(f"merge #{idx} references missing id: ({a}, {b})")
+        new_len = len(left) + len(right)
+        if new_len > _MAX_TOKEN_BYTES:
+            raise ValueError(f"merge #{idx} produces token longer than {_MAX_TOKEN_BYTES} bytes")
+        total += new_len
+        if total > _MAX_TOTAL_VOCAB_BYTES:
+            raise ValueError(f"vocab exceeds {_MAX_TOTAL_VOCAB_BYTES} byte budget")
+        vocab[256 + idx] = left + right
     return vocab
