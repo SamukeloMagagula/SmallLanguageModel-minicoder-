@@ -24,6 +24,11 @@ from typing import Iterable, Sequence
 
 
 _FILE_MARKER = "\n\n# ===== file: {name} =====\n\n"
+# Per-file cap. `max_bytes` caps the output corpus, but without a
+# per-file limit a single 10 GB .py under --src would be loaded whole
+# before the total check fires. 8 MiB is comfortably bigger than any
+# real source file.
+_MAX_FILE_BYTES = 8 * 1024 * 1024
 # Directory names skipped by default — bulky and noisier than
 # the core material for most purposes.
 _DEFAULT_EXCLUDES = {
@@ -79,6 +84,15 @@ def build_corpus_from_dir(
     total = 0
     with out.open("w", encoding="utf-8") as fh:
         for path in _iter_files(src, extensions, excludes):
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > _MAX_FILE_BYTES:
+                # A source file this large is almost always generated
+                # output or a vendored blob; skip rather than eat the
+                # memory required to read it.
+                continue
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:

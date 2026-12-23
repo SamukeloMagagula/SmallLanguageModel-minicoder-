@@ -85,6 +85,24 @@ Structurally correct, often syntactically valid, sometimes
 semantically plausible. Occasionally it emits a half-finished bracket
 or a variable it never defined. That's the honest ceiling.
 
+## Safety notes
+
+minicoder trains and runs locally — no network calls, no external
+APIs, no `eval`. A few things are still worth knowing:
+
+- **Generated text is not trusted code.** The model emits whatever
+  its corpus looked like, statistically remixed. Read it before you
+  run it. Don't pipe `minicoder generate` output into `python`,
+  `sh`, or an interpreter.
+- **Checkpoints from strangers.** Only load `model.pt` /
+  `tokenizer.json` files you produced or trust. `torch.load` is
+  invoked with `weights_only=True`, and configs / tokenizer vocab
+  are bound-checked on load, but a crafted archive remains an
+  untrusted input.
+- **Corpus source.** `build-corpus --src DIR` walks a directory you
+  point it at. Symlinks that escape the root are skipped and single
+  files larger than 8 MiB are ignored.
+
 ## License
 
 MIT. See [`LICENSE`](LICENSE).

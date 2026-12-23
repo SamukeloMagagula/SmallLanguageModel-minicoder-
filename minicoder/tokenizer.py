@@ -104,7 +104,16 @@ class CharTokenizer:
 
     @classmethod
     def _from_payload(cls, data: dict) -> "CharTokenizer":
-        stoi = {k: int(v) for k, v in data["stoi"].items()}
+        raw = data.get("stoi") or {}
+        if not isinstance(raw, dict):
+            raise ValueError("stoi must be a mapping")
+        if len(raw) > _MAX_CHAR_VOCAB:
+            raise ValueError(f"char vocab too large ({len(raw)} > {_MAX_CHAR_VOCAB})")
+        stoi = {}
+        for k, v in raw.items():
+            if not isinstance(k, str) or not isinstance(v, int):
+                raise ValueError("stoi entries must be str → int")
+            stoi[k] = int(v)
         itos = {v: k for k, v in stoi.items()}
         return cls(stoi=stoi, itos=itos)
 
@@ -134,6 +143,10 @@ _PRETOKEN_RE = re.compile(r"\s+|\S+", re.UNICODE)
 _MAX_MERGES = 200_000
 _MAX_TOKEN_BYTES = 512
 _MAX_TOTAL_VOCAB_BYTES = 32 * 1024 * 1024
+# Char tokenizer: one entry per codepoint ever seen in the corpus.
+# A sane limit is well under a million; this blocks a crafted json
+# claiming billions of entries from pinning memory on load.
+_MAX_CHAR_VOCAB = 1_000_000
 
 
 @dataclass

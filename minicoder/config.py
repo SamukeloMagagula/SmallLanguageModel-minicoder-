@@ -19,6 +19,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+# Hard upper bounds on anything coming out of a checkpoint. A crafted
+# .pt could claim block_size=1_000_000 or n_embed=100_000 and OOM the
+# process the moment MiniCoder(cfg) allocates the embedding table —
+# before load_state_dict ever catches the shape mismatch. These are
+# generous for a learning-scale LM but still bound resident memory.
+_MAX_BLOCK_SIZE = 8192
+_MAX_LAYER = 64
+_MAX_HEAD = 64
+_MAX_EMBED = 4096
+_MAX_VOCAB = 200_000
+
+
 @dataclass
 class ModelConfig:
     vocab_size: int = 128     # filled from the tokenizer at build time
@@ -29,7 +41,35 @@ class ModelConfig:
     dropout: float = 0.1
 
     def __post_init__(self) -> None:
-        assert self.n_embed % self.n_head == 0, "n_embed must be divisible by n_head"
+        if self.n_head <= 0 or self.n_embed <= 0 or self.n_layer <= 0:
+            raise ValueError("n_head, n_embed, n_layer must be positive")
+        if self.n_embed % self.n_head != 0:
+            raise ValueError("n_embed must be divisible by n_head")
+        if not (0 < self.block_size <= _MAX_BLOCK_SIZE):
+            raise ValueError(f"block_size out of range (1, {_MAX_BLOCK_SIZE}]: {self.block_size}")
+        if not (0 < self.n_layer <= _MAX_LAYER):
+            raise ValueError(f"n_layer out of range (1, {_MAX_LAYER}]: {self.n_layer}")
+        if not (0 < self.n_head <= _MAX_HEAD):
+            raise ValueError(f"n_head out of range (1, {_MAX_HEAD}]: {self.n_head}")
+        if not (0 < self.n_embed <= _MAX_EMBED):
+            raise ValueError(f"n_embed out of range (1, {_MAX_EMBED}]: {self.n_embed}")
+        if not (0 < self.vocab_size <= _MAX_VOCAB):
+            raise ValueError(f"vocab_size out of range (1, {_MAX_VOCAB}]: {self.vocab_size}")
+        if not (0.0 <= self.dropout < 1.0):
+            raise ValueError(f"dropout must be in [0, 1): {self.dropout}")
+
+
+def model_config_from_mapping(data: dict) -> ModelConfig:
+    """Build a ModelConfig from an untrusted mapping (e.g. a checkpoint).
+
+    Allowlists the known fields so an attacker cannot smuggle extra
+    kwargs through, then lets __post_init__ bound-check the values.
+    """
+    allowed = {"vocab_size", "block_size", "n_layer", "n_head", "n_embed", "dropout"}
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"unknown config fields: {sorted(unknown)}")
+    return ModelConfig(**{k: data[k] for k in allowed if k in data})
 
 
 @dataclass

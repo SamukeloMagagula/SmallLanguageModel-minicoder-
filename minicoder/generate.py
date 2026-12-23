@@ -17,7 +17,7 @@ from typing import List, Optional, Tuple
 
 import torch
 
-from .config import ModelConfig
+from .config import model_config_from_mapping
 from .model import MiniCoder
 from .tokenizer import Tokenizer, load_tokenizer
 
@@ -25,7 +25,10 @@ from .tokenizer import Tokenizer, load_tokenizer
 def load_model(model_dir: Path, device: str = "cpu") -> Tuple[MiniCoder, Tokenizer]:
     tok = load_tokenizer(model_dir / "tokenizer.json")
     ckpt = torch.load(model_dir / "model.pt", map_location=device, weights_only=True)
-    cfg = ModelConfig(**ckpt["config"])
+    raw_cfg = ckpt.get("config") or {}
+    if not isinstance(raw_cfg, dict):
+        raise ValueError("checkpoint config is not a mapping")
+    cfg = model_config_from_mapping(raw_cfg)
     model = MiniCoder(cfg).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
